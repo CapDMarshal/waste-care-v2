@@ -13,6 +13,7 @@ import {
   XCircle, 
   Sparkles,
   Inbox,
+  CheckCheck,
 } from 'lucide-react'
 
 type ReportStatus = Database['public']['Enums']['report_status_enum']
@@ -34,6 +35,7 @@ export default async function AdminLaporanPage({
     { label: 'Semua', value: '', icon: Inbox },
     { label: 'Pending', value: 'pending', icon: Clock },
     { label: 'Disetujui', value: 'approved', icon: CheckCircle2 },
+    { label: 'Selesai', value: 'finished', icon: CheckCheck },
     { label: 'Berbahaya (B3)', value: 'hazardous', icon: AlertTriangle },
     { label: 'Ditolak', value: 'rejected', icon: XCircle }
   ]
@@ -52,6 +54,13 @@ export default async function AdminLaporanPage({
           <span className="inline-flex items-center gap-1.5 bg-[#059669]/15 dark:bg-[#059669]/20 text-[#059669] dark:text-emerald-300 border border-[#059669]/30 px-2.5 py-0.5 rounded-full text-xs font-bold uppercase tracking-wider">
             <span className="w-1.5 h-1.5 rounded-full bg-[#059669]"></span>
             Disetujui
+          </span>
+        )
+      case 'finished':
+        return (
+          <span className="inline-flex items-center gap-1.5 bg-blue-100 dark:bg-blue-500/15 text-blue-800 dark:text-blue-300 border border-blue-200 dark:border-blue-500/30 px-2.5 py-0.5 rounded-full text-xs font-bold uppercase tracking-wider">
+            <span className="w-1.5 h-1.5 rounded-full bg-blue-500"></span>
+            Selesai
           </span>
         )
       case 'hazardous': 

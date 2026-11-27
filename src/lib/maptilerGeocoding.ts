@@ -8,7 +8,7 @@ export interface GeocodingSuggestion {
 }
 
 // Common Sleman & Yogyakarta regions for instant suggestion and offline fallback
-const SLEMAN_DISTRICTS: GeocodingSuggestion[] = [
+export const SLEMAN_DISTRICTS: GeocodingSuggestion[] = [
   { id: 'sleman-depok', placeName: 'Kapanewon Depok, Kabupaten Sleman', text: 'Depok', center: [110.3957, -7.7712] },
   { id: 'sleman-mlati', placeName: 'Kapanewon Mlati, Kabupaten Sleman', text: 'Mlati', center: [110.3619, -7.7471] },
   { id: 'sleman-ngaglik', placeName: 'Kapanewon Ngaglik, Kabupaten Sleman', text: 'Ngaglik', center: [110.3976, -7.7131] },

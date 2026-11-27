@@ -145,9 +145,6 @@ export default function RootLayout({
                   }, 1500);
                 };
 
-                // Disable BFCache eligibility in many browsers.
-                window.addEventListener('unload', function () {});
-
                 checkReactMounted('initial');
 
                 window.addEventListener('pageshow', function (event) {

@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState, useCallback, useRef } from 'react';
 import Link from 'next/link';
-import type { Map } from '@maptiler/sdk';
+import type { Map as MapTilerMapInstance } from '@maptiler/sdk';
 import { 
   Flame, 
   MapPin, 
@@ -27,21 +27,68 @@ import { reportsToHeatmapGeoJson, type HeatmapPointInput } from '@/lib/spatialHe
 import { SLEMAN_MOCK_HOTSPOT_REPORTS } from '@/lib/mockSpatialData';
 import { formatWasteType, formatLocationCategory } from '@/lib/nearbyReportsService';
 import { formatWasteVolumeLabel } from '@/lib/wasteVolume';
+import { calculateHaversineDistance } from '@/lib/distance';
+import { SLEMAN_DISTRICTS } from '@/lib/maptilerGeocoding';
 
 interface AdminHeatmapViewProps {
   initialRealPoints: HeatmapPointInput[];
 }
 
-// Bounding & Center coordinates of key Kapanewon for Top Hotspot auto-flyTo
-const KAPANEWON_CENTERS: Record<string, [number, number]> = {
-  Depok: [110.3957, -7.7712],
-  Mlati: [110.3619, -7.7471],
-  Gamping: [110.3255, -7.7981],
-  Ngaglik: [110.3976, -7.7131],
-  Kalasan: [110.4682, -7.7667],
-  Godean: [110.2948, -7.7683],
-  Berbah: [110.4475, -7.8093],
-};
+interface KapanewonAggregate {
+  name: string;
+  label: string;
+  coords: [number, number];
+  count: number;
+  largeVolume: number;
+  highRisk: number;
+}
+
+const KAPANEWON_CENTERS: Record<string, [number, number]> = Object.fromEntries(
+  SLEMAN_DISTRICTS.map((district) => [district.text, district.center])
+);
+
+function isLargeVolume(wasteVolume?: string | null): boolean {
+  return wasteVolume === '1_truk_besar' || wasteVolume === 'lebih_dari_1_truk_besar';
+}
+
+function isHighHazardRisk(hazardRisk?: string | null): boolean {
+  return hazardRisk === 'tinggi';
+}
+
+function findNearestKapanewon(lat: number, lng: number): string {
+  let nearestName = SLEMAN_DISTRICTS[0].text;
+  let minDistance = Infinity;
+
+  for (const district of SLEMAN_DISTRICTS) {
+    const [centerLng, centerLat] = district.center;
+    const distance = calculateHaversineDistance(lat, lng, centerLat, centerLng);
+    if (distance < minDistance) {
+      minDistance = distance;
+      nearestName = district.text;
+    }
+  }
+
+  return nearestName;
+}
+
+function getHotspotSeverityBadge(
+  item: KapanewonAggregate,
+  rankIndex: number,
+  maxCount: number
+): { badge: string; color: string } {
+  const ratio = maxCount > 0 ? item.count / maxCount : 0;
+
+  if (item.count >= 12 || (rankIndex === 0 && (item.count >= 3 || item.highRisk >= 1))) {
+    return { badge: 'Hotspot Kritis', color: 'bg-red-500 text-white' };
+  }
+  if (item.count >= 9 || (item.count >= 2 && ratio >= 0.65)) {
+    return { badge: 'Hotspot Padat', color: 'bg-orange-500 text-white' };
+  }
+  if (item.count >= 2) {
+    return { badge: 'Hotspot Sedang', color: 'bg-amber-500 text-slate-950' };
+  }
+  return { badge: 'Titik Pantau', color: 'bg-emerald-600 text-white' };
+}
 
 export default function AdminHeatmapView({ initialRealPoints }: AdminHeatmapViewProps) {
   // Layer Mode: 'heatmap' (default) or 'markers'
@@ -58,14 +105,8 @@ export default function AdminHeatmapView({ initialRealPoints }: AdminHeatmapView
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [selectedPointId, setSelectedPointId] = useState<number | string | null>(null);
 
-  // Inspector card state for selected zone / regional hotspot
-  const [activeZoneInfo, setActiveZoneInfo] = useState<{
-    kapanewon: string;
-    count: number;
-    largeVolume: number;
-    highRisk: number;
-    coords: [number, number];
-  } | null>(null);
+  // Selected Kapanewon name for reactive Zone Inspection Card
+  const [selectedKapanewon, setSelectedKapanewon] = useState<string | null>(null);
 
   // Map center state for reactive map movements
   const [mapCenter, setMapCenter] = useState<[number, number]>([110.3695, -7.7456]);
@@ -108,17 +149,82 @@ export default function AdminHeatmapView({ initialRealPoints }: AdminHeatmapView
     return filteredPoints.find((p) => p.id.toString() === selectedPointId.toString()) || null;
   }, [selectedPointId, filteredPoints]);
 
-  // Top 3 Hotspot Kapanewon ranking calculation
+  // Aggregate filteredPoints by nearest Kapanewon center
+  const kapanewonStatsMap = useMemo(() => {
+    const map = new Map<string, KapanewonAggregate>();
+
+    for (const point of filteredPoints) {
+      const kapanewonName = findNearestKapanewon(point.latitude, point.longitude);
+      const coords = KAPANEWON_CENTERS[kapanewonName];
+      if (!coords) continue;
+
+      let entry = map.get(kapanewonName);
+      if (!entry) {
+        entry = {
+          name: kapanewonName,
+          label: `Kapanewon ${kapanewonName}`,
+          coords,
+          count: 0,
+          largeVolume: 0,
+          highRisk: 0,
+        };
+        map.set(kapanewonName, entry);
+      }
+
+      entry.count += 1;
+      if (isLargeVolume(point.waste_volume)) {
+        entry.largeVolume += 1;
+      }
+      if (isHighHazardRisk(point.hazard_risk)) {
+        entry.highRisk += 1;
+      }
+    }
+
+    return map;
+  }, [filteredPoints]);
+
+  // Top 3 Hotspot Kapanewon ranking calculation (reactive to filteredPoints)
   const topKapanewonRanking = useMemo(() => {
-    return [
-      { name: 'Depok', label: 'Kapanewon Depok', count: 14, badge: 'Hotspot Kritis', color: 'bg-red-500 text-white', ring: 'ring-red-400' },
-      { name: 'Mlati', label: 'Kapanewon Mlati', count: 10, badge: 'Hotspot Padat', color: 'bg-orange-500 text-white', ring: 'ring-orange-400' },
-      { name: 'Gamping', label: 'Kapanewon Gamping', count: 8, badge: 'Hotspot Sedang', color: 'bg-amber-500 text-slate-950', ring: 'ring-amber-400' },
-    ];
-  }, []);
+    const sorted = Array.from(kapanewonStatsMap.values())
+      .filter((entry) => entry.count > 0)
+      .sort((a, b) => {
+        if (b.count !== a.count) return b.count - a.count;
+        if (b.highRisk !== a.highRisk) return b.highRisk - a.highRisk;
+        if (b.largeVolume !== a.largeVolume) return b.largeVolume - a.largeVolume;
+        return a.name.localeCompare(b.name);
+      })
+      .slice(0, 3);
+
+    const maxCount = sorted[0]?.count ?? 0;
+
+    return sorted.map((item, idx) => {
+      const severity = getHotspotSeverityBadge(item, idx, maxCount);
+      return {
+        ...item,
+        badge: severity.badge,
+        color: severity.color,
+      };
+    });
+  }, [kapanewonStatsMap]);
+
+  // Keep Zone Inspection Card synced with filteredPoints & active filters
+  const activeZoneInfo = useMemo(() => {
+    if (!selectedKapanewon) return null;
+    const coords = KAPANEWON_CENTERS[selectedKapanewon];
+    if (!coords) return null;
+    const stats = kapanewonStatsMap.get(selectedKapanewon);
+
+    return {
+      kapanewon: `Kapanewon ${selectedKapanewon}`,
+      count: stats?.count ?? 0,
+      largeVolume: stats?.largeVolume ?? 0,
+      highRisk: stats?.highRisk ?? 0,
+      coords,
+    };
+  }, [selectedKapanewon, kapanewonStatsMap]);
 
   // Map instance ref for direct SDK access
-  const mapInstanceRef = useRef<Map | null>(null);
+  const mapInstanceRef = useRef<MapTilerMapInstance | null>(null);
 
   const handleFlyToKapanewon = (name: string) => {
     const coords = KAPANEWON_CENTERS[name];
@@ -141,62 +247,50 @@ export default function AdminHeatmapView({ initialRealPoints }: AdminHeatmapView
     // 2. Also update reactive center & zoom state so it stays synced
     setMapCenter(coords);
     setMapZoom(14.2);
-
-    const kapanewonData = topKapanewonRanking.find((k) => k.name === name);
-    if (kapanewonData) {
-      setActiveZoneInfo({
-        kapanewon: kapanewonData.label,
-        count: kapanewonData.count,
-        largeVolume: Math.round(kapanewonData.count * 0.6),
-        highRisk: Math.round(kapanewonData.count * 0.35),
-        coords,
-      });
-    }
+    setSelectedKapanewon(name);
   };
 
   // Analytics Metrics Calculation
-  const highRiskCount = filteredPoints.filter((p) => p.hazard_risk === 'tinggi').length;
-  const largeVolumeCount = filteredPoints.filter((p) => 
-    p.waste_volume === '1_truk_besar' || p.waste_volume === 'lebih_dari_1_truk_besar'
-  ).length;
+  const highRiskCount = filteredPoints.filter((p) => isHighHazardRisk(p.hazard_risk)).length;
+  const largeVolumeCount = filteredPoints.filter((p) => isLargeVolume(p.waste_volume)).length;
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
       {/* Top Hero / KPI Section */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 dark:from-[#0B0F17] dark:via-[#111827] dark:to-[#0B0F17] border border-slate-700/80 dark:border-[#1E293B] p-6 text-white shadow-xl">
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-white via-emerald-50/50 to-slate-50 dark:from-[#0B0F17] dark:via-[#111827] dark:to-[#0B0F17] border border-slate-200 dark:border-[#1E293B] p-6 text-slate-900 dark:text-white shadow-sm dark:shadow-xl">
         <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 text-xs font-semibold">
-              <Flame size={14} className="text-amber-400" />
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-500/20 border border-emerald-200 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
+              <Flame size={14} className="text-amber-500 dark:text-amber-400" />
               <span>Sistem Analitik Spasial Hotspot DLHK Sleman</span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
               Peta Sebaran & Densitas Sampah Liar
             </h1>
-            <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 max-w-2xl leading-relaxed">
               Visualisasi Kernel Density Estimation (KDE) terakselerasi WebGL untuk mendeteksi konsentrasi penumpukan sampah liar berdasarkan bobot volume fisik dan risiko bahaya B3.
             </p>
           </div>
 
           {/* Quick Metrics Bar */}
           <div className="flex flex-wrap items-center gap-3 shrink-0">
-            <div className="px-4 py-3 rounded-2xl bg-white/10 dark:bg-slate-800/60 border border-white/10 backdrop-blur-md">
-              <p className="text-[10px] text-slate-400 uppercase tracking-wider font-bold">Total Titik</p>
-              <p className="text-xl font-black text-white mt-0.5">{filteredPoints.length}</p>
+            <div className="px-4 py-3 rounded-2xl bg-slate-50/90 dark:bg-slate-800/60 border border-slate-200 dark:border-white/10 backdrop-blur-md">
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase tracking-wider font-bold">Total Titik</p>
+              <p className="text-xl font-black text-slate-900 dark:text-white mt-0.5">{filteredPoints.length}</p>
             </div>
-            <div className="px-4 py-3 rounded-2xl bg-white/10 dark:bg-slate-800/60 border border-white/10 backdrop-blur-md">
-              <p className="text-[10px] text-amber-300 uppercase tracking-wider font-bold">Volume Besar (&ge; 1 Truk)</p>
-              <p className="text-xl font-black text-amber-400 mt-0.5">{largeVolumeCount}</p>
+            <div className="px-4 py-3 rounded-2xl bg-amber-50/90 dark:bg-slate-800/60 border border-amber-200 dark:border-white/10 backdrop-blur-md">
+              <p className="text-[10px] text-amber-700 dark:text-amber-300 uppercase tracking-wider font-bold">Volume Besar (&ge; 1 Truk)</p>
+              <p className="text-xl font-black text-amber-600 dark:text-amber-400 mt-0.5">{largeVolumeCount}</p>
             </div>
-            <div className="px-4 py-3 rounded-2xl bg-white/10 dark:bg-slate-800/60 border border-white/10 backdrop-blur-md">
-              <p className="text-[10px] text-rose-300 uppercase tracking-wider font-bold">Potensi Bahaya B3</p>
-              <p className="text-xl font-black text-rose-400 mt-0.5">{highRiskCount}</p>
+            <div className="px-4 py-3 rounded-2xl bg-rose-50/90 dark:bg-slate-800/60 border border-rose-200 dark:border-white/10 backdrop-blur-md">
+              <p className="text-[10px] text-rose-700 dark:text-rose-300 uppercase tracking-wider font-bold">Potensi Bahaya B3</p>
+              <p className="text-xl font-black text-rose-600 dark:text-rose-400 mt-0.5">{highRiskCount}</p>
             </div>
           </div>
         </div>
 
         {/* Ambient glow decoration */}
-        <div className="absolute -top-12 -right-12 w-64 h-64 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute -top-12 -right-12 w-64 h-64 bg-emerald-500/15 dark:bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
       </div>
 
       {/* Control Toolbar */}
@@ -222,7 +316,7 @@ export default function AdminHeatmapView({ initialRealPoints }: AdminHeatmapView
             <button
               onClick={() => {
                 setLayerMode('markers');
-                setActiveZoneInfo(null);
+                setSelectedKapanewon(null);
               }}
               className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                 layerMode === 'markers'
@@ -278,7 +372,6 @@ export default function AdminHeatmapView({ initialRealPoints }: AdminHeatmapView
               onClick={() => {
                 setUseMockData((prev) => !prev);
                 setSelectedPointId(null);
-                setActiveZoneInfo(null);
               }}
               className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
                 useMockData
@@ -298,7 +391,7 @@ export default function AdminHeatmapView({ initialRealPoints }: AdminHeatmapView
       </div>
 
       {/* Main Map Container */}
-      <div className="relative w-full h-[640px] rounded-3xl overflow-hidden border border-slate-200 dark:border-slate-800 shadow-xl bg-slate-950">
+      <div className="relative w-full h-[640px] rounded-3xl overflow-hidden border border-slate-200 dark:border-slate-800 shadow-xl bg-slate-100 dark:bg-slate-950">
         <MapTilerMap
           className="w-full h-full"
           center={mapCenter}
@@ -324,34 +417,45 @@ export default function AdminHeatmapView({ initialRealPoints }: AdminHeatmapView
           </div>
 
           <div className="space-y-1.5">
-            {topKapanewonRanking.map((item, idx) => (
-              <button
-                key={item.name}
-                onClick={() => handleFlyToKapanewon(item.name)}
-                className="w-full flex items-center justify-between p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 border border-slate-200/60 dark:border-slate-700/60 transition group text-left cursor-pointer"
-              >
-                <div className="flex items-center gap-2">
-                  <span className="w-5 h-5 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-extrabold text-[10px] flex items-center justify-center">
-                    #{idx + 1}
-                  </span>
-                  <div>
-                    <p className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
-                      {item.label}
-                    </p>
-                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                      {item.count} titik tumpukan terdeteksi
-                    </p>
+            {topKapanewonRanking.length === 0 ? (
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-200 dark:border-slate-700 text-center space-y-1">
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Tidak ada titik hotspot
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Ubah filter status atau lokasi untuk melihat peringkat Kapanewon.
+                </p>
+              </div>
+            ) : (
+              topKapanewonRanking.map((item, idx) => (
+                <button
+                  key={item.name}
+                  onClick={() => handleFlyToKapanewon(item.name)}
+                  className="w-full flex items-center justify-between p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 border border-slate-200/60 dark:border-slate-700/60 transition group text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="w-5 h-5 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-extrabold text-[10px] flex items-center justify-center">
+                      #{idx + 1}
+                    </span>
+                    <div>
+                      <p className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
+                        {item.label}
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        {item.count} titik tumpukan terdeteksi
+                      </p>
+                    </div>
                   </div>
-                </div>
 
-                <div className="flex items-center gap-1">
-                  <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold ${item.color}`}>
-                    {item.badge}
-                  </span>
-                  <ChevronRight size={13} className="text-slate-400 group-hover:translate-x-0.5 transition-transform" />
-                </div>
-              </button>
-            ))}
+                  <div className="flex items-center gap-1">
+                    <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold ${item.color}`}>
+                      {item.badge}
+                    </span>
+                    <ChevronRight size={13} className="text-slate-400 group-hover:translate-x-0.5 transition-transform" />
+                  </div>
+                </button>
+              ))
+            )}
           </div>
         </div>
 
@@ -395,7 +499,7 @@ export default function AdminHeatmapView({ initialRealPoints }: AdminHeatmapView
                 </h3>
               </div>
               <button
-                onClick={() => setActiveZoneInfo(null)}
+                onClick={() => setSelectedKapanewon(null)}
                 className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-xs p-1 cursor-pointer"
               >
                 ✕
