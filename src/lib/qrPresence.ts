@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 
 const TOKEN_TTL_SECONDS = 60;
-const GRACE_PERIOD_MS = 15000; // 15 seconds grace period for network latency / clock skew
+const GRACE_PERIOD_MS = 60000; // 60 seconds grace period for network latency / clock skew
 
 function getSecretKey(): string {
   const secret = process.env.QR_PRESENCE_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY;

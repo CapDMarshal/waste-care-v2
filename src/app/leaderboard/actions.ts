@@ -23,7 +23,7 @@ export interface UserRankResult {
   totalUsers: number;
 }
 
-export async function getLeaderboardData(limit: number = 50): Promise<{
+export async function getLeaderboardData(limit: number = 20): Promise<{
   success: boolean;
   data: CitizenLeaderboardItem[];
   error?: string;

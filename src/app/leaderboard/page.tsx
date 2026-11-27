@@ -42,7 +42,7 @@ export default function LeaderboardPage() {
       setLoading(true);
       try {
         const [leaderboardRes, userRankRes] = await Promise.all([
-          getLeaderboardData(50),
+          getLeaderboardData(20),
           getCurrentUserRank()
         ]);
 
@@ -265,7 +265,7 @@ export default function LeaderboardPage() {
           )}
         </section>
 
-        {/* Daftar Kontributor Peringkat 4 - 50 */}
+        {/* Daftar Kontributor Peringkat 4 - 20 */}
         <section className="space-y-3">
           <div className="flex items-center justify-between px-1">
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">Peringkat Kontributor Warga</h3>
